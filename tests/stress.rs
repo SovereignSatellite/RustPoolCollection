@@ -15,7 +15,7 @@ use std::thread;
 
 use alloc::sync::Arc;
 
-use pool::{Pool, Worker};
+use pool::Pool;
 
 const STACK_SIZE: usize = 1024 * 1024 * 2;
 
@@ -91,7 +91,7 @@ fn wide_fan_out_of_1000() {
 #[test]
 fn interleaved_submit_and_detached() {
 	let pool = Pool::new();
-	let worker = Worker::spawn(&pool, STACK_SIZE);
+	let worker = pool.spawn_worker(STACK_SIZE);
 	let counter = Arc::new(AtomicU64::new(0));
 
 	for index in 0..200_u64 {
@@ -110,22 +110,23 @@ fn interleaved_submit_and_detached() {
 		}
 	}
 
-	let _ = pool.submit(|| ()).wait();
+	drop(pool);
+	worker.join().unwrap();
 
 	assert_eq!(counter.load(Ordering::Relaxed), 200);
-	let _ = worker.join();
 }
 
 #[test]
 fn many_short_lived_pools() {
 	for _ in 0..50_u64 {
 		let pool = Pool::new();
-		let worker = Worker::spawn(&pool, STACK_SIZE);
+		let worker = pool.spawn_worker(STACK_SIZE);
 
 		let result = pool.submit(|| 1_u64).wait().unwrap();
 
 		assert_eq!(result, 1);
-		let _ = worker.join();
+		drop(pool);
+		worker.join().unwrap();
 	}
 }
 
@@ -134,8 +135,8 @@ fn two_pools_do_not_interfere() {
 	let pool_a = Pool::new();
 	let pool_b = Pool::new();
 
-	let worker_a = Worker::spawn(&pool_a, STACK_SIZE);
-	let worker_b = Worker::spawn(&pool_b, STACK_SIZE);
+	let worker_a = pool_a.spawn_worker(STACK_SIZE);
+	let worker_b = pool_b.spawn_worker(STACK_SIZE);
 
 	let future_a = pool_a.submit(|| 1_u64);
 	let future_b = pool_b.submit(|| 2_u64);
@@ -143,17 +144,17 @@ fn two_pools_do_not_interfere() {
 	assert_eq!(future_a.wait().unwrap(), 1);
 	assert_eq!(future_b.wait().unwrap(), 2);
 
-	let _ = worker_a.join();
-	let _ = worker_b.join();
+	drop(pool_a);
+	drop(pool_b);
+	worker_a.join().unwrap();
+	worker_b.join().unwrap();
 }
 
 #[test]
 fn high_contention_from_many_threads() {
 	let pool = Pool::new();
 
-	let workers: Vec<_> = (0..4_u64)
-		.map(|_| Worker::spawn(&pool, STACK_SIZE))
-		.collect();
+	let workers: Vec<_> = (0..4_u64).map(|_| pool.spawn_worker(STACK_SIZE)).collect();
 
 	let counter = Arc::new(AtomicU64::new(0));
 
@@ -181,8 +182,10 @@ fn high_contention_from_many_threads() {
 
 	assert_eq!(counter.load(Ordering::Relaxed), 1600);
 
+	drop(pool);
+
 	for worker in workers {
-		let _ = worker.join();
+		worker.join().unwrap();
 	}
 }
 

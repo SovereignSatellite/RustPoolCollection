@@ -12,7 +12,7 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 use alloc::sync::Arc;
 
-use pool::{Pool, Worker};
+use pool::Pool;
 
 const STACK_SIZE: usize = 1024 * 1024 * 2;
 
@@ -50,7 +50,7 @@ fn panic_with_string_payload() {
 #[test]
 fn worker_continues_after_task_panic() {
 	let pool = Pool::new();
-	let worker = Worker::spawn(&pool, STACK_SIZE);
+	let worker = pool.spawn_worker(STACK_SIZE);
 
 	let panicked = pool.submit(|| -> u64 { panic!("first") }).wait();
 
@@ -59,16 +59,15 @@ fn worker_continues_after_task_panic() {
 	let result = pool.submit(|| 42_u64).wait().unwrap();
 
 	assert_eq!(result, 42);
-	let _ = worker.join();
+	drop(pool);
+	worker.join().unwrap();
 }
 
 #[test]
 fn many_panics_do_not_crash_workers() {
 	let pool = Pool::new();
 
-	let workers: Vec<_> = (0..4_u64)
-		.map(|_| Worker::spawn(&pool, STACK_SIZE))
-		.collect();
+	let workers: Vec<_> = (0..4_u64).map(|_| pool.spawn_worker(STACK_SIZE)).collect();
 
 	let mut successes = 0_u64;
 	let mut failures = 0_u64;
@@ -91,15 +90,17 @@ fn many_panics_do_not_crash_workers() {
 	assert_eq!(successes, 50);
 	assert_eq!(failures, 50);
 
+	drop(pool);
+
 	for worker in workers {
-		let _ = worker.join();
+		worker.join().unwrap();
 	}
 }
 
 #[test]
 fn detached_panic_does_not_propagate() {
 	let pool = Pool::new();
-	let worker = Worker::spawn(&pool, STACK_SIZE);
+	let worker = pool.spawn_worker(STACK_SIZE);
 	let counter = Arc::new(AtomicU64::new(0));
 
 	pool.submit_detached(|| panic!("detached"));
@@ -110,8 +111,8 @@ fn detached_panic_does_not_propagate() {
 		captured.store(1, Ordering::Release);
 	});
 
-	let _ = pool.submit(|| ()).wait();
+	drop(pool);
+	worker.join().unwrap();
 
 	assert_eq!(counter.load(Ordering::Acquire), 1);
-	let _ = worker.join();
 }
