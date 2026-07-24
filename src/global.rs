@@ -2,10 +2,7 @@ use core::{num::NonZeroUsize, panic::UnwindSafe};
 
 use std::{sync::LazyLock, thread};
 
-use crate::{
-	pool::{Future, Pool},
-	worker::Worker,
-};
+use crate::pool::{Future, Pool};
 
 static POOL: LazyLock<Pool> = LazyLock::new(|| {
 	const STACK_SIZE: usize = 1024 * 1024 * 8;
@@ -13,7 +10,7 @@ static POOL: LazyLock<Pool> = LazyLock::new(|| {
 	let pool = Pool::new();
 
 	for _ in 0..thread::available_parallelism().map_or(0, NonZeroUsize::get) {
-		let _worker = Worker::spawn(&pool, STACK_SIZE);
+		let _worker = pool.spawn_worker(STACK_SIZE);
 	}
 
 	pool

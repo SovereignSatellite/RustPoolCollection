@@ -12,31 +12,34 @@
 extern crate alloc;
 
 use core::{
+	panic::AssertUnwindSafe,
 	sync::atomic::{AtomicU64, Ordering},
 	time::Duration,
 };
 
-use std::thread;
+use std::thread::{self, JoinHandle};
 
 use alloc::sync::Arc;
 
-use pool::{Pool, Worker};
+use pool::Pool;
 
 const STACK_SIZE: usize = 1024 * 1024 * 2;
 
-fn pool_with_workers(worker_count: usize) -> (Pool, Vec<Worker>) {
+fn pool_with_workers(worker_count: usize) -> (Pool, Vec<JoinHandle<usize>>) {
 	let pool = Pool::new();
 
 	let workers = (0..worker_count)
-		.map(|_| Worker::spawn(&pool, STACK_SIZE))
+		.map(|_| pool.spawn_worker(STACK_SIZE))
 		.collect();
 
 	(pool, workers)
 }
 
-fn join_all(workers: Vec<Worker>) {
+fn join_all(pool: Pool, workers: Vec<JoinHandle<usize>>) {
+	drop(pool);
+
 	for worker in workers {
-		let _ = worker.join();
+		worker.join().unwrap();
 	}
 }
 
@@ -47,7 +50,7 @@ fn single_task_returns_value() {
 	let result = pool.submit(|| 42_u64).wait().unwrap();
 
 	assert_eq!(result, 42);
-	join_all(workers);
+	join_all(pool, workers);
 }
 
 #[test]
@@ -57,7 +60,7 @@ fn single_task_returns_string() {
 	let result = pool.submit(|| String::from("hello")).wait().unwrap();
 
 	assert_eq!(result, "hello");
-	join_all(workers);
+	join_all(pool, workers);
 }
 
 #[test]
@@ -77,7 +80,7 @@ fn multiple_tasks_return_correct_values() {
 		assert_eq!(result, index as u64 * 2);
 	}
 
-	join_all(workers);
+	join_all(pool, workers);
 }
 
 #[test]
@@ -93,32 +96,22 @@ fn detached_tasks_execute() {
 		});
 	}
 
-	let _ = pool.submit(|| ()).wait();
+	join_all(pool, workers);
 
 	assert_eq!(counter.load(Ordering::Relaxed), 500);
-	join_all(workers);
 }
 
 #[test]
 fn worker_join_returns_task_count() {
 	let pool = Pool::new();
-	let worker = Worker::spawn(&pool, STACK_SIZE);
-	let counter = Arc::new(AtomicU64::new(0));
+	let worker = pool.spawn_worker(STACK_SIZE);
 
 	for _ in 0..50_u64 {
-		let counter = Arc::clone(&counter);
-
-		pool.submit_detached(move || {
-			counter.fetch_add(1, Ordering::Relaxed);
-		});
+		pool.submit_detached(|| {});
 	}
 
-	// Avoids work-stealing by the test thread, so the worker gets all tasks.
-	while counter.load(Ordering::Relaxed) < 50 {
-		thread::sleep(Duration::from_millis(1));
-	}
-
-	let count = worker.join();
+	drop(pool);
+	let count = worker.join().unwrap();
 
 	assert_eq!(count, 50);
 }
@@ -127,9 +120,7 @@ fn worker_join_returns_task_count() {
 fn multiple_workers_share_work() {
 	let pool = Pool::new();
 
-	let workers: Vec<_> = (0..4_u64)
-		.map(|_| Worker::spawn(&pool, STACK_SIZE))
-		.collect();
+	let workers: Vec<_> = (0..4_u64).map(|_| pool.spawn_worker(STACK_SIZE)).collect();
 
 	let counter = Arc::new(AtomicU64::new(0));
 
@@ -142,11 +133,11 @@ fn multiple_workers_share_work() {
 		});
 	}
 
-	while counter.load(Ordering::Relaxed) < 200 {
-		thread::sleep(Duration::from_millis(10));
-	}
-
-	let counts: Vec<_> = workers.into_iter().map(Worker::join).collect();
+	drop(pool);
+	let counts: Vec<_> = workers
+		.into_iter()
+		.map(|worker| worker.join().unwrap())
+		.collect();
 
 	assert_eq!(counter.load(Ordering::Relaxed), 200);
 
@@ -165,6 +156,26 @@ fn pool_with_no_workers_executes_via_work_stealing() {
 }
 
 #[test]
+fn worker_executes_nested_detached_task_before_joining() {
+	let pool = Arc::new(Pool::new());
+	let worker = pool.spawn_worker(STACK_SIZE);
+	let counter = Arc::new(AtomicU64::new(0));
+	let captured_pool = Arc::clone(&pool);
+	let captured = Arc::clone(&counter);
+
+	pool.submit_detached(AssertUnwindSafe(move || {
+		captured_pool.submit_detached(move || {
+			captured.fetch_add(1, Ordering::Relaxed);
+		});
+	}));
+
+	drop(pool);
+	worker.join().unwrap();
+
+	assert_eq!(counter.load(Ordering::Relaxed), 1);
+}
+
+#[test]
 fn single_worker_handles_all_tasks() {
 	let (pool, workers) = pool_with_workers(1);
 
@@ -178,13 +189,13 @@ fn single_worker_handles_all_tasks() {
 		.collect();
 
 	assert_eq!(results, (0..50_u64).collect::<Vec<_>>());
-	join_all(workers);
+	join_all(pool, workers);
 }
 
 #[test]
 fn dropped_worker_does_not_panic() {
 	let pool = Pool::new();
-	let worker = Worker::spawn(&pool, STACK_SIZE);
+	let worker = pool.spawn_worker(STACK_SIZE);
 
 	drop(worker);
 
@@ -220,5 +231,5 @@ fn large_batch_completes() {
 		.sum();
 
 	assert_eq!(sum, 10_000 * 9_999 / 2);
-	join_all(workers);
+	join_all(pool, workers);
 }
