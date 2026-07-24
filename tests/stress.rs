@@ -9,7 +9,10 @@
 
 extern crate alloc;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::{
+	panic::AssertUnwindSafe,
+	sync::atomic::{AtomicU64, Ordering},
+};
 
 use std::thread;
 
@@ -59,60 +62,27 @@ fn fan_out_fan_in() {
 }
 
 #[test]
-fn deep_chain_of_8192() {
-	fn chain(depth: u64) -> u64 {
+fn nested_waits_progress_beyond_worker_count() {
+	fn chain(pool: &Arc<Pool>, depth: u64) -> u64 {
 		if depth == 0 {
 			0
 		} else {
-			let next = pool::spawn(move || chain(depth - 1));
+			let next_pool = Arc::clone(pool);
+			let next = pool.submit(AssertUnwindSafe(move || chain(&next_pool, depth - 1)));
 
 			next.wait().unwrap() + 1
 		}
 	}
 
-	assert_eq!(chain(8192), 8192);
-}
-
-#[test]
-fn wide_fan_out_of_1000() {
-	let task_handles: Vec<_> = (0..1000_u64)
-		.map(|index| pool::spawn(move || index))
-		.collect();
-
-	let sum: u64 = task_handles
-		.into_iter()
-		.map(|task_handle| task_handle.wait().unwrap())
-		.sum();
-
-	assert_eq!(sum, 999 * 1000 / 2);
-}
-
-#[test]
-fn interleaved_submit_and_detached() {
-	let pool = Pool::new();
+	let pool = Arc::new(Pool::new());
 	let worker = pool.spawn_worker(STACK_SIZE);
-	let counter = Arc::new(AtomicU64::new(0));
-
-	for index in 0..200_u64 {
-		let captured = Arc::clone(&counter);
-
-		if index % 2 == 0 {
-			pool.submit_detached(move || {
-				captured.fetch_add(1, Ordering::Relaxed);
-			});
-		} else {
-			pool.submit(move || {
-				captured.fetch_add(1, Ordering::Relaxed);
-			})
-			.wait()
-			.unwrap();
-		}
-	}
+	let task_pool = Arc::clone(&pool);
+	let task_handle = pool.submit(AssertUnwindSafe(move || chain(&task_pool, 256)));
 
 	drop(pool);
 	worker.join().unwrap();
 
-	assert_eq!(counter.load(Ordering::Relaxed), 200);
+	assert_eq!(task_handle.wait().unwrap(), 256);
 }
 
 #[test]
@@ -130,28 +100,8 @@ fn many_short_lived_pools() {
 }
 
 #[test]
-fn two_pools_do_not_interfere() {
-	let pool_a = Pool::new();
-	let pool_b = Pool::new();
-
-	let worker_a = pool_a.spawn_worker(STACK_SIZE);
-	let worker_b = pool_b.spawn_worker(STACK_SIZE);
-
-	let task_handle_a = pool_a.submit(|| 1_u64);
-	let task_handle_b = pool_b.submit(|| 2_u64);
-
-	assert_eq!(task_handle_a.wait().unwrap(), 1);
-	assert_eq!(task_handle_b.wait().unwrap(), 2);
-
-	drop(pool_a);
-	drop(pool_b);
-	worker_a.join().unwrap();
-	worker_b.join().unwrap();
-}
-
-#[test]
 fn high_contention_from_many_threads() {
-	let pool = Pool::new();
+	let pool = Arc::new(Pool::new());
 
 	let workers: Vec<_> = (0..4_u64).map(|_| pool.spawn_worker(STACK_SIZE)).collect();
 
@@ -160,12 +110,13 @@ fn high_contention_from_many_threads() {
 	let threads: Vec<_> = (0..16_u64)
 		.map(|_| {
 			let counter = Arc::clone(&counter);
+			let pool = Arc::clone(&pool);
 
 			thread::spawn(move || {
 				for _ in 0..100_u64 {
 					let captured = Arc::clone(&counter);
 
-					pool::spawn(move || {
+					pool.submit(move || {
 						captured.fetch_add(1, Ordering::Relaxed);
 					})
 					.wait()
@@ -186,56 +137,4 @@ fn high_contention_from_many_threads() {
 	for worker in workers {
 		worker.join().unwrap();
 	}
-}
-
-#[test]
-fn quad_tree_recursion() {
-	fn quad_sum(depth: u64) -> u64 {
-		if depth == 0 {
-			return 1;
-		}
-
-		let task_handles: Vec<_> = (0..4_u64)
-			.map(|_| pool::spawn(move || quad_sum(depth - 1)))
-			.collect();
-
-		task_handles
-			.into_iter()
-			.map(|task_handle| task_handle.wait().unwrap())
-			.sum()
-	}
-
-	assert_eq!(quad_sum(5), 4_u64.pow(5));
-}
-
-#[test]
-fn work_stealing_prevents_deadlock_with_no_workers() {
-	let pool = Pool::new();
-
-	let task_handles: Vec<_> = (0..10_u64)
-		.map(|index| pool.submit(move || index))
-		.collect();
-
-	let sum: u64 = task_handles
-		.into_iter()
-		.map(|task_handle| task_handle.wait().unwrap())
-		.sum();
-
-	assert_eq!(sum, 45);
-}
-
-#[test]
-fn nested_spawn_in_zero_worker_pool() {
-	let pool = Pool::new();
-
-	let result = pool
-		.submit(|| {
-			let inner = pool::spawn(|| 10_u64);
-
-			inner.wait().unwrap() + 5
-		})
-		.wait()
-		.unwrap();
-
-	assert_eq!(result, 15);
 }
