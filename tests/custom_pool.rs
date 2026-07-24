@@ -74,6 +74,19 @@ fn poll_returns_pending_task_handle() {
 }
 
 #[test]
+fn dropping_unexecuted_task_releases_captures() {
+	let pool = Pool::new();
+	let captured = Arc::new(());
+	let weak_capture = Arc::downgrade(&captured);
+	let task_handle = pool.submit(move || Arc::strong_count(&captured));
+
+	drop(task_handle);
+	drop(pool);
+
+	assert!(weak_capture.upgrade().is_none());
+}
+
+#[test]
 fn poll_returns_ready_result() {
 	let pool = Pool::new();
 	let worker = pool.spawn_worker(STACK_SIZE);

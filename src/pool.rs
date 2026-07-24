@@ -97,14 +97,16 @@ impl Pool {
 		T: Send + 'static,
 	{
 		let (sender, receiver) = oneshot::channel();
-		let queue = Arc::clone(&self.queue);
+		let queue = Arc::downgrade(&self.queue);
 
 		let handler = Box::new(move || {
 			let result = panic::catch_unwind(handler);
 
 			sender.send(result);
 
-			queue.notify_all();
+			if let Some(queue) = queue.upgrade() {
+				queue.notify_all();
+			}
 		});
 
 		self.queue.push(handler);
