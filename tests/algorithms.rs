@@ -273,13 +273,13 @@ fn parallel_quicksort(span: &Span<i64>) -> Vec<i64> {
 	let left_span = Span::from_vec(left);
 	let right_span = Span::from_vec(right);
 
-	let left_future = pool::spawn(move || parallel_quicksort(&left_span));
-	let right_future = pool::spawn(move || parallel_quicksort(&right_span));
+	let left_task_handle = pool::spawn(move || parallel_quicksort(&left_span));
+	let right_task_handle = pool::spawn(move || parallel_quicksort(&right_span));
 
-	let mut sorted = left_future.wait().unwrap();
+	let mut sorted = left_task_handle.wait().unwrap();
 
 	sorted.extend(middle);
-	sorted.extend(right_future.wait().unwrap());
+	sorted.extend(right_task_handle.wait().unwrap());
 
 	sorted
 }

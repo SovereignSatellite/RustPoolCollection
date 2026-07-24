@@ -46,21 +46,20 @@ fn spawn_detached_executes() {
 
 #[test]
 fn many_independent_spawns() {
-	let futures: Vec<_> = (0..1_000_u64)
+	let task_handles: Vec<_> = (0..1_000_u64)
 		.map(|index| pool::spawn(move || index * 3))
 		.collect();
 
-	let sum: u64 = futures
+	let sum: u64 = task_handles
 		.into_iter()
-		.map(|future| future.wait().unwrap())
+		.map(|task_handle| task_handle.wait().unwrap())
 		.sum();
 
-	// 3 * sum(0..1000) = 3 * 999 * 1000 / 2
 	assert_eq!(sum, 3 * 999 * 1000 / 2);
 }
 
 #[test]
-fn futures_are_independent_of_wait_order() {
+fn task_handles_are_independent_of_wait_order() {
 	let first = pool::spawn(|| 1_u64);
 	let second = pool::spawn(|| 2_u64);
 	let third = pool::spawn(|| 3_u64);

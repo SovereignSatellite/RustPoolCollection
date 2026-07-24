@@ -1,5 +1,3 @@
-//! A single-use channel for sending a value between threads.
-
 use core::{
 	cell::UnsafeCell,
 	mem::MaybeUninit,
@@ -48,12 +46,9 @@ impl State {
 	}
 }
 
-/// Errors returned by [`Receiver::poll`].
 #[derive(PartialEq, Eq, Clone, Copy)]
 pub enum Error {
-	/// The sender has not yet sent a value.
 	Pending,
-	/// The sender was dropped without sending a value.
 	Cancelled,
 }
 
@@ -161,18 +156,11 @@ impl<T> Shared<T> {
 	}
 }
 
-/// The receiving half of a oneshot channel.
 pub struct Receiver<T> {
 	shared: *mut Shared<T>,
 }
 
 impl<T> Receiver<T> {
-	/// Attempts to receive the value.
-	///
-	/// # Errors
-	///
-	/// Returns [`Error::Pending`] if the sender has not yet sent a value,
-	/// or [`Error::Cancelled`] if the sender was dropped without sending a value.
 	pub fn poll(&mut self) -> Result<T, Error> {
 		// SAFETY: The pointer is valid — the receiver is alive.
 		let shared = unsafe { &*self.shared };
@@ -197,7 +185,6 @@ impl<T> Drop for Receiver<T> {
 // access is mediated by atomics in State.
 unsafe impl<T: Send> Send for Receiver<T> {}
 
-/// The sending half of a oneshot channel.
 pub struct Sender<T> {
 	shared: *mut Shared<T>,
 }

@@ -23,7 +23,7 @@ const STACK_SIZE: usize = 1024 * 1024 * 2;
 fn ten_thousand_tasks_complete() {
 	let counter = Arc::new(AtomicU64::new(0));
 
-	let futures: Vec<_> = (0..10_000_u64)
+	let task_handles: Vec<_> = (0..10_000_u64)
 		.map(|_| {
 			let counter = Arc::clone(&counter);
 
@@ -33,8 +33,8 @@ fn ten_thousand_tasks_complete() {
 		})
 		.collect();
 
-	for future in futures {
-		future.wait().unwrap();
+	for task_handle in task_handles {
+		task_handle.wait().unwrap();
 	}
 
 	assert_eq!(counter.load(Ordering::Relaxed), 10_000);
@@ -43,20 +43,19 @@ fn ten_thousand_tasks_complete() {
 #[test]
 fn fan_out_fan_in() {
 	let result = pool::spawn(|| {
-		let futures: Vec<_> = (0..100_u64)
+		let task_handles: Vec<_> = (0..100_u64)
 			.map(|index| pool::spawn(move || index * index))
 			.collect();
 
-		futures
+		task_handles
 			.into_iter()
-			.map(|future| future.wait().unwrap())
+			.map(|task_handle| task_handle.wait().unwrap())
 			.sum::<u64>()
 	})
 	.wait()
 	.unwrap();
 
-	// sum(i^2, i=0..100) = 99 * 100 * 199 / 6
-	assert_eq!(result, 328_350);
+	assert_eq!(result, 99 * 100 * 199 / 6);
 }
 
 #[test]
@@ -76,13 +75,13 @@ fn deep_chain_of_8192() {
 
 #[test]
 fn wide_fan_out_of_1000() {
-	let futures: Vec<_> = (0..1000_u64)
+	let task_handles: Vec<_> = (0..1000_u64)
 		.map(|index| pool::spawn(move || index))
 		.collect();
 
-	let sum: u64 = futures
+	let sum: u64 = task_handles
 		.into_iter()
-		.map(|future| future.wait().unwrap())
+		.map(|task_handle| task_handle.wait().unwrap())
 		.sum();
 
 	assert_eq!(sum, 999 * 1000 / 2);
@@ -138,11 +137,11 @@ fn two_pools_do_not_interfere() {
 	let worker_a = pool_a.spawn_worker(STACK_SIZE);
 	let worker_b = pool_b.spawn_worker(STACK_SIZE);
 
-	let future_a = pool_a.submit(|| 1_u64);
-	let future_b = pool_b.submit(|| 2_u64);
+	let task_handle_a = pool_a.submit(|| 1_u64);
+	let task_handle_b = pool_b.submit(|| 2_u64);
 
-	assert_eq!(future_a.wait().unwrap(), 1);
-	assert_eq!(future_b.wait().unwrap(), 2);
+	assert_eq!(task_handle_a.wait().unwrap(), 1);
+	assert_eq!(task_handle_b.wait().unwrap(), 2);
 
 	drop(pool_a);
 	drop(pool_b);
@@ -196,31 +195,30 @@ fn quad_tree_recursion() {
 			return 1;
 		}
 
-		let futures: Vec<_> = (0..4_u64)
+		let task_handles: Vec<_> = (0..4_u64)
 			.map(|_| pool::spawn(move || quad_sum(depth - 1)))
 			.collect();
 
-		futures
+		task_handles
 			.into_iter()
-			.map(|future| future.wait().unwrap())
+			.map(|task_handle| task_handle.wait().unwrap())
 			.sum()
 	}
 
-	// 4^5 = 1024
-	assert_eq!(quad_sum(5), 1024);
+	assert_eq!(quad_sum(5), 4_u64.pow(5));
 }
 
 #[test]
 fn work_stealing_prevents_deadlock_with_no_workers() {
 	let pool = Pool::new();
 
-	let futures: Vec<_> = (0..10_u64)
+	let task_handles: Vec<_> = (0..10_u64)
 		.map(|index| pool.submit(move || index))
 		.collect();
 
-	let sum: u64 = futures
+	let sum: u64 = task_handles
 		.into_iter()
-		.map(|future| future.wait().unwrap())
+		.map(|task_handle| task_handle.wait().unwrap())
 		.sum();
 
 	assert_eq!(sum, 45);

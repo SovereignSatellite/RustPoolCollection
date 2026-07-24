@@ -2,7 +2,7 @@ use core::{num::NonZeroUsize, panic::UnwindSafe};
 
 use std::{sync::LazyLock, thread};
 
-use crate::pool::{Future, Pool};
+use crate::pool::{Pool, TaskHandle};
 
 static POOL: LazyLock<Pool> = LazyLock::new(|| {
 	const STACK_SIZE: usize = 1024 * 1024 * 8;
@@ -16,9 +16,9 @@ static POOL: LazyLock<Pool> = LazyLock::new(|| {
 	pool
 });
 
-/// Submits a task to the global pool without returning a result.
+/// Submits a task to the global pool without a result handle.
 ///
-/// Panics inside the handler are caught and silently discarded.
+/// The task's panic payload is discarded.
 pub fn spawn_detached<H>(handler: H)
 where
 	H: FnOnce() + UnwindSafe + Send + 'static,
@@ -26,11 +26,8 @@ where
 	POOL.submit_detached(handler);
 }
 
-/// Submits a task to the global pool and returns a [`Future`] for its result.
-///
-/// Panics inside the handler are caught and propagated through the
-/// returned future.
-pub fn spawn<H, T>(handler: H) -> Future<T>
+/// Returns a handle that reports the global task's return value or panic payload.
+pub fn spawn<H, T>(handler: H) -> TaskHandle<T>
 where
 	H: FnOnce() -> T + UnwindSafe + Send + 'static,
 	T: Send + 'static,
