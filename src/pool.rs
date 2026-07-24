@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 
 use std::{
 	panic,
-	thread::{self, JoinHandle, Result},
+	thread::{self, JoinHandle, Result as ThreadResult},
 };
 
 use crate::{
@@ -15,17 +15,26 @@ use crate::{
 /// A handle for waiting on a task's return value or panic payload.
 #[must_use = "call `wait` to observe the task result, or use `submit_detached`"]
 pub struct TaskHandle<T> {
-	receiver: Receiver<Result<T>>,
+	receiver: Receiver<ThreadResult<T>>,
 	queue: Arc<Queue>,
 }
 
 impl<T> TaskHandle<T> {
+	/// Polls without executing queued tasks.
+	///
+	/// # Errors
+	///
+	/// Returns the task handle if the result is pending when polled.
+	pub fn poll(mut self) -> Result<ThreadResult<T>, Self> {
+		self.receiver.poll().map_err(|_error| self)
+	}
+
 	/// Waits for the result while executing queued tasks.
 	///
 	/// # Errors
 	///
 	/// Returns the task's panic payload if the task panicked.
-	pub fn wait(mut self) -> Result<T> {
+	pub fn wait(mut self) -> ThreadResult<T> {
 		loop {
 			match self.queue.wait_for_event(&mut self.receiver) {
 				ControlFlow::Break(result) => break result,

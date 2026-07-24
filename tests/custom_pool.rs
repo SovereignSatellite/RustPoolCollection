@@ -62,6 +62,34 @@ fn single_task_returns_string() {
 }
 
 #[test]
+fn poll_returns_pending_task_handle() {
+	let pool = Pool::new();
+	let task_handle = pool.submit(|| 42_u64);
+
+	let Err(task_handle) = task_handle.poll() else {
+		panic!("task completed without being executed");
+	};
+
+	assert_eq!(task_handle.wait().unwrap(), 42);
+}
+
+#[test]
+fn poll_returns_ready_result() {
+	let pool = Pool::new();
+	let worker = pool.spawn_worker(STACK_SIZE);
+	let task_handle = pool.submit(|| 42_u64);
+
+	drop(pool);
+	worker.join().unwrap();
+
+	let Ok(result) = task_handle.poll() else {
+		panic!("executed task remained pending");
+	};
+
+	assert_eq!(result.unwrap(), 42);
+}
+
+#[test]
 fn multiple_tasks_return_correct_values() {
 	let (pool, workers) = pool_with_workers(4);
 
