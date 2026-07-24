@@ -7,8 +7,6 @@
 	reason = "integration test"
 )]
 
-// Futures are collected before waiting to submit all tasks in parallel.
-
 extern crate alloc;
 
 use core::{
@@ -67,13 +65,13 @@ fn single_task_returns_string() {
 fn multiple_tasks_return_correct_values() {
 	let (pool, workers) = pool_with_workers(4);
 
-	let futures: Vec<_> = (0..100_u64)
+	let task_handles: Vec<_> = (0..100_u64)
 		.map(|index| pool.submit(move || index * 2))
 		.collect();
 
-	let results: Vec<_> = futures
+	let results: Vec<_> = task_handles
 		.into_iter()
-		.map(|future| future.wait().unwrap())
+		.map(|task_handle| task_handle.wait().unwrap())
 		.collect();
 
 	for (index, result) in results.into_iter().enumerate() {
@@ -179,13 +177,13 @@ fn worker_executes_nested_detached_task_before_joining() {
 fn single_worker_handles_all_tasks() {
 	let (pool, workers) = pool_with_workers(1);
 
-	let futures: Vec<_> = (0..50_u64)
+	let task_handles: Vec<_> = (0..50_u64)
 		.map(|index| pool.submit(move || index))
 		.collect();
 
-	let results: Vec<_> = futures
+	let results: Vec<_> = task_handles
 		.into_iter()
-		.map(|future| future.wait().unwrap())
+		.map(|task_handle| task_handle.wait().unwrap())
 		.collect();
 
 	assert_eq!(results, (0..50_u64).collect::<Vec<_>>());
@@ -221,13 +219,13 @@ fn task_can_submit_to_same_pool_via_global() {
 fn large_batch_completes() {
 	let (pool, workers) = pool_with_workers(8);
 
-	let futures: Vec<_> = (0..10_000_u64)
+	let task_handles: Vec<_> = (0..10_000_u64)
 		.map(|index| pool.submit(move || index))
 		.collect();
 
-	let sum: u64 = futures
+	let sum: u64 = task_handles
 		.into_iter()
-		.map(|future| future.wait().unwrap())
+		.map(|task_handle| task_handle.wait().unwrap())
 		.sum();
 
 	assert_eq!(sum, 10_000 * 9_999 / 2);

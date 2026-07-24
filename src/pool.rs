@@ -12,19 +12,19 @@ use crate::{
 	queue::Queue,
 };
 
-/// A handle to the result of a submitted task.
-pub struct Future<T> {
+/// A handle for waiting on a task's return value or panic payload.
+#[must_use = "call `wait` to observe the task result, or use `submit_detached`"]
+pub struct TaskHandle<T> {
 	receiver: Receiver<Result<T>>,
 	queue: Arc<Queue>,
 }
 
-impl<T> Future<T> {
-	/// Blocks until the task completes, executing queued tasks while
-	/// waiting to prevent deadlocks.
+impl<T> TaskHandle<T> {
+	/// Waits for the result while executing queued tasks.
 	///
 	/// # Errors
 	///
-	/// Returns the panic payload if the task panicked.
+	/// Returns the task's panic payload if the task panicked.
 	pub fn wait(mut self) -> Result<T> {
 		loop {
 			match self.queue.wait_for_event(&mut self.receiver) {
@@ -35,13 +35,13 @@ impl<T> Future<T> {
 	}
 }
 
-/// A task pool that distributes work across worker threads.
+/// A task pool shared by worker threads and waiting [`TaskHandle`]s.
 pub struct Pool {
 	queue: Arc<Queue>,
 }
 
 impl Pool {
-	/// Creates a new pool with no workers.
+	/// Creates an empty pool with no workers.
 	#[must_use]
 	pub fn new() -> Self {
 		Self {
@@ -49,7 +49,10 @@ impl Pool {
 		}
 	}
 
-	/// Spawns a worker to process tasks inside the pool.
+	/// Spawns a worker that exits after the pool is dropped and its queue is
+	/// empty.
+	///
+	/// Joining the returned handle yields the number of tasks the worker ran.
 	///
 	/// # Panics
 	///
@@ -64,9 +67,9 @@ impl Pool {
 			.expect("failed to spawn worker thread")
 	}
 
-	/// Submits a task for execution without returning a result.
+	/// Submits a task without a result handle.
 	///
-	/// Panics inside the handler are caught and silently discarded.
+	/// The task's panic payload is discarded.
 	pub fn submit_detached<H>(&self, handler: H)
 	where
 		H: FnOnce() + UnwindSafe + Send + 'static,
@@ -78,11 +81,8 @@ impl Pool {
 		self.queue.push(handler);
 	}
 
-	/// Submits a task for execution and returns a [`Future`] for its result.
-	///
-	/// Panics inside the handler are caught and propagated through the
-	/// returned future.
-	pub fn submit<H, T>(&self, handler: H) -> Future<T>
+	/// Returns a handle that reports the task's return value or panic payload.
+	pub fn submit<H, T>(&self, handler: H) -> TaskHandle<T>
 	where
 		H: FnOnce() -> T + UnwindSafe + Send + 'static,
 		T: Send + 'static,
@@ -100,7 +100,7 @@ impl Pool {
 
 		self.queue.push(handler);
 
-		Future {
+		TaskHandle {
 			receiver,
 			queue: Arc::clone(&self.queue),
 		}

@@ -1,4 +1,11 @@
-//! A task pool with futures-based execution.
+#![cfg_attr(doc, doc = include_str!("../README.md"))]
+#![cfg_attr(
+	not(doc),
+	expect(
+		missing_docs,
+		reason = "crate documentation is included only in documentation builds"
+	)
+)]
 
 extern crate alloc;
 
@@ -8,4 +15,4 @@ mod pool;
 mod queue;
 
 pub use global::{spawn, spawn_detached};
-pub use pool::{Future, Pool};
+pub use pool::{Pool, TaskHandle};
