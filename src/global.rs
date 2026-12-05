@@ -16,9 +16,7 @@ static POOL: LazyLock<Pool> = LazyLock::new(|| {
 	pool
 });
 
-/// Submits a task to the global pool without a result handle.
-///
-/// The task's panic payload is discarded.
+/// Queues a task on the global pool. If the task panics, its panic payload is discarded.
 pub fn spawn_detached<H>(handler: H)
 where
 	H: FnOnce() + UnwindSafe + Send + 'static,
@@ -26,7 +24,7 @@ where
 	POOL.submit_detached(handler);
 }
 
-/// Returns a handle that reports the global task's return value or panic payload.
+/// Queues a task on the global pool and returns a handle to its result.
 pub fn spawn<H, T>(handler: H) -> TaskHandle<T>
 where
 	H: FnOnce() -> T + UnwindSafe + Send + 'static,

@@ -7,7 +7,7 @@
 
 extern crate alloc;
 
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 use alloc::sync::Arc;
 
@@ -44,18 +44,18 @@ fn worker_continues_after_task_panic() {
 fn detached_panic_does_not_propagate() {
 	let pool = Pool::new();
 	let worker = pool.spawn_worker(STACK_SIZE);
-	let counter = Arc::new(AtomicU64::new(0));
+	let ran = Arc::new(AtomicBool::new(false));
 
 	pool.submit_detached(|| panic!("detached"));
 
-	let captured = Arc::clone(&counter);
+	let captured = Arc::clone(&ran);
 
 	pool.submit_detached(move || {
-		captured.store(1, Ordering::Release);
+		captured.store(true, Ordering::Release);
 	});
 
 	drop(pool);
 	worker.join().unwrap();
 
-	assert_eq!(counter.load(Ordering::Acquire), 1);
+	assert!(ran.load(Ordering::Acquire));
 }

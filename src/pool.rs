@@ -1,4 +1,4 @@
-use core::{ops::ControlFlow, panic::UnwindSafe};
+use core::panic::UnwindSafe;
 
 use alloc::sync::Arc;
 
@@ -8,11 +8,13 @@ use std::{
 };
 
 use crate::{
-	oneshot::{self, Receiver},
+	oneshot::{self, Receiver, Sender},
 	queue::Queue,
 };
 
-/// A handle for waiting on a task's return value or panic payload.
+/// A handle to a task's result: its return value, or its panic payload if it panicked.
+///
+/// Dropping the handle does not cancel the task.
 #[must_use = "call `wait` to observe the task result, or use `submit_detached`"]
 pub struct TaskHandle<T> {
 	receiver: Receiver<ThreadResult<T>>,
@@ -20,31 +22,28 @@ pub struct TaskHandle<T> {
 }
 
 impl<T> TaskHandle<T> {
-	/// Polls without executing queued tasks.
+	/// Returns the task's result if it is ready, without running queued tasks.
 	///
 	/// # Errors
 	///
-	/// Returns the task handle if the result is pending when polled.
-	pub fn poll(mut self) -> Result<ThreadResult<T>, Self> {
-		self.receiver.poll().map_err(|_error| self)
+	/// Returns the handle if the result is not ready.
+	pub fn poll(self) -> Result<ThreadResult<T>, Self> {
+		self.receiver.poll().ok_or(self)
 	}
 
-	/// Waits for the result while executing queued tasks.
+	/// Waits for the task's result, running queued tasks while it waits.
 	///
 	/// # Errors
 	///
 	/// Returns the task's panic payload if the task panicked.
-	pub fn wait(mut self) -> ThreadResult<T> {
-		loop {
-			match self.queue.wait_for_event(&mut self.receiver) {
-				ControlFlow::Break(result) => break result,
-				ControlFlow::Continue(task) => task(),
-			}
-		}
+	pub fn wait(self) -> ThreadResult<T> {
+		self.queue.wait_for(&self.receiver)
 	}
 }
 
-/// A task pool shared by worker threads and waiting [`TaskHandle`]s.
+/// A pool of queued tasks, run by its worker threads and by threads that wait on a
+/// [`TaskHandle`].
+#[derive(Default)]
 pub struct Pool {
 	queue: Arc<Queue>,
 }
@@ -53,15 +52,14 @@ impl Pool {
 	/// Creates an empty pool with no workers.
 	#[must_use]
 	pub fn new() -> Self {
-		Self {
-			queue: Arc::new(Queue::new()),
-		}
+		Self::default()
 	}
 
-	/// Spawns a worker that exits after the pool is dropped and its queue is
-	/// empty.
+	/// Spawns a worker thread with a stack of `stack_size` bytes. After the pool is dropped, the
+	/// worker exits once the queue is empty.
 	///
-	/// Joining the returned handle yields the number of tasks the worker ran.
+	/// Joining the returned handle gives the number of tasks the worker took from the queue.
+	/// Tasks it runs inside another task's call to [`TaskHandle::wait`] are not counted.
 	///
 	/// # Panics
 	///
@@ -76,40 +74,26 @@ impl Pool {
 			.expect("failed to spawn worker thread")
 	}
 
-	/// Submits a task without a result handle.
-	///
-	/// The task's panic payload is discarded.
+	/// Queues a task. If the task panics, its panic payload is discarded.
 	pub fn submit_detached<H>(&self, handler: H)
 	where
 		H: FnOnce() + UnwindSafe + Send + 'static,
 	{
-		let handler = Box::new(move || {
-			let _result = panic::catch_unwind(handler);
-		});
-
-		self.queue.push(handler);
+		self.queue
+			.push(Box::new(move |_: &Queue| _ = panic::catch_unwind(handler)));
 	}
 
-	/// Returns a handle that reports the task's return value or panic payload.
+	/// Queues a task and returns a handle to its result.
 	pub fn submit<H, T>(&self, handler: H) -> TaskHandle<T>
 	where
 		H: FnOnce() -> T + UnwindSafe + Send + 'static,
 		T: Send + 'static,
 	{
 		let (sender, receiver) = oneshot::channel();
-		let queue = Arc::downgrade(&self.queue);
 
-		let handler = Box::new(move || {
-			let result = panic::catch_unwind(handler);
-
-			sender.send(result);
-
-			if let Some(queue) = queue.upgrade() {
-				queue.notify_all();
-			}
-		});
-
-		self.queue.push(handler);
+		self.queue.push(Box::new(move |queue: &Queue| {
+			run_and_report(handler, sender, queue);
+		}));
 
 		TaskHandle {
 			receiver,
@@ -118,14 +102,17 @@ impl Pool {
 	}
 }
 
-impl Default for Pool {
-	fn default() -> Self {
-		Self::new()
-	}
-}
-
 impl Drop for Pool {
 	fn drop(&mut self) {
 		self.queue.close();
 	}
+}
+
+fn run_and_report<H, T>(handler: H, sender: Sender<ThreadResult<T>>, queue: &Queue)
+where
+	H: FnOnce() -> T + UnwindSafe,
+{
+	sender.send(panic::catch_unwind(handler));
+
+	queue.notify_all();
 }
