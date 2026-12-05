@@ -1,8 +1,11 @@
 # Rust Pool Collection
 
-Run queued tasks on worker threads. Waiting for a `TaskHandle` may also
-run queued tasks on the waiting thread. Dropping the pool closes the queue;
-workers exit after queued tasks finish.
+Runs queued tasks on worker threads. `Pool::submit` returns a `TaskHandle`,
+and a thread that waits on it runs queued tasks while it waits. After a pool
+is dropped, each of its workers exits once the queue is empty.
+
+`spawn` and `spawn_detached` use a global pool, which starts one worker per
+available CPU on first use.
 
 ```rust
 use pool::Pool;

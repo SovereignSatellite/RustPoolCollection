@@ -1,223 +1,90 @@
 use core::{
 	cell::UnsafeCell,
 	mem::MaybeUninit,
+	ptr::NonNull,
 	sync::atomic::{AtomicU8, Ordering, fence},
 };
 
-struct State(AtomicU8);
-
-impl State {
-	const RECEIVER: u8 = 1;
-	const SENDER: u8 = 2;
-	const VALUE: u8 = 4;
-
-	const fn new() -> Self {
-		Self(AtomicU8::new(Self::SENDER | Self::RECEIVER))
-	}
-
-	fn publish_value(&self) {
-		self.0.fetch_or(Self::VALUE, Ordering::Release);
-	}
-
-	fn consume_value(&self) {
-		self.0.fetch_and(!Self::VALUE, Ordering::Relaxed);
-	}
-
-	fn poll(&self) -> (bool, bool, bool) {
-		let state = self.0.load(Ordering::Acquire);
-
-		(
-			state & Self::RECEIVER != 0,
-			state & Self::SENDER != 0,
-			state & Self::VALUE != 0,
-		)
-	}
-
-	fn depart_sender(&self) -> (bool, bool) {
-		let previous = self.0.fetch_and(!Self::SENDER, Ordering::Release);
-
-		(previous & Self::RECEIVER != 0, previous & Self::VALUE != 0)
-	}
-
-	fn depart_receiver(&self) -> (bool, bool) {
-		let previous = self.0.fetch_and(!Self::RECEIVER, Ordering::Release);
-
-		(previous & Self::SENDER != 0, previous & Self::VALUE != 0)
-	}
-}
-
-#[derive(PartialEq, Eq, Clone, Copy)]
-pub enum Error {
-	Pending,
-	Cancelled,
-}
+const VALUE: u8 = 1;
+const HALF: u8 = 2;
+const BOTH_HALVES: u8 = 2 * HALF;
 
 struct Shared<T> {
+	state: AtomicU8,
 	value: UnsafeCell<MaybeUninit<T>>,
-	state: State,
 }
 
-impl<T> Shared<T> {
-	const fn new() -> Self {
-		Self {
-			value: UnsafeCell::new(MaybeUninit::uninit()),
-			state: State::new(),
-		}
-	}
-
-	unsafe fn send(&self, value: T) {
-		// SAFETY: Exclusive write access is guaranteed by the oneshot
-		// protocol — `send` consumes the `Sender`, so only one write
-		// can ever occur. The cell is uninit at this point.
-		let slot = unsafe { &mut *self.value.get() };
-
-		slot.write(value);
-
-		self.state.publish_value();
-	}
-
-	unsafe fn consume(&self) -> T {
-		// SAFETY: The value is initialized — the VALUE bit was observed
-		// set via an Acquire load in `poll`.
-		let slot = unsafe { &*self.value.get() };
-		// SAFETY: Same — the slot is initialized.
-		let value = unsafe { slot.assume_init_read() };
-
-		self.state.consume_value();
-
-		value
-	}
-
-	unsafe fn poll(&self) -> Result<T, Error> {
-		let (_, has_sender, has_value) = self.state.poll();
-
-		if has_value {
-			// SAFETY: The VALUE bit is set — the slot is initialized.
-			let value = unsafe { self.consume() };
-
-			Ok(value)
-		} else if has_sender {
-			Err(Error::Pending)
-		} else {
-			Err(Error::Cancelled)
-		}
-	}
-
-	unsafe fn reclaim(&mut self) {
-		// SAFETY: We are the last half — exclusive access is guaranteed.
-		let slot = unsafe { &mut *self.value.get() };
-
-		// SAFETY: The VALUE bit was set — the slot is initialized.
-		unsafe { slot.assume_init_drop() };
-	}
-
-	unsafe fn depart_sender(ptr: *mut Self) -> bool {
-		// SAFETY: The pointer is valid — the sender is alive.
-		let (has_receiver, has_value) = unsafe { (*ptr).state.depart_sender() };
-
-		if has_receiver {
-			false
-		} else {
-			fence(Ordering::Acquire);
-
-			if has_value {
-				// SAFETY: The fence establishes happens-before from
-				// the departed receiver — exclusive access is safe.
-				let shared = unsafe { &mut *ptr };
-
-				// SAFETY: The VALUE bit was set — the slot is initialized.
-				unsafe { shared.reclaim() };
-			}
-
-			true
-		}
-	}
-
-	unsafe fn depart_receiver(ptr: *mut Self) -> bool {
-		// SAFETY: The pointer is valid — the receiver is alive.
-		let (has_sender, has_value) = unsafe { (*ptr).state.depart_receiver() };
-
-		if has_sender {
-			false
-		} else {
-			fence(Ordering::Acquire);
-
-			if has_value {
-				// SAFETY: The fence establishes happens-before from
-				// the departed sender — exclusive access is safe.
-				let shared = unsafe { &mut *ptr };
-
-				// SAFETY: The VALUE bit was set — the slot is initialized.
-				unsafe { shared.reclaim() };
-			}
-
-			true
-		}
-	}
-}
-
-pub struct Receiver<T> {
-	shared: *mut Shared<T>,
-}
-
-impl<T> Receiver<T> {
-	pub fn poll(&mut self) -> Result<T, Error> {
-		// SAFETY: The pointer is valid — the receiver is alive.
-		let shared = unsafe { &*self.shared };
-
-		// SAFETY: Single-consumer access is enforced by &mut self.
-		unsafe { shared.poll() }
-	}
-}
-
-impl<T> Drop for Receiver<T> {
+impl<T> Drop for Shared<T> {
 	fn drop(&mut self) {
-		// SAFETY: The pointer is valid — the receiver is alive.
-		if unsafe { Shared::depart_receiver(self.shared) } {
-			// SAFETY: We are the last half — the sender already departed.
-			let _drop = unsafe { Box::from_raw(self.shared) };
+		if *self.state.get_mut() & VALUE != 0 {
+			// SAFETY: The VALUE bit is set only while the slot holds a sent, unread value.
+			unsafe { self.value.get_mut().assume_init_drop() };
 		}
 	}
 }
 
-// SAFETY: Receiver holds a pointer to a heap allocation containing T.
-// If T: Send, the Receiver can be safely moved to another thread —
-// access is mediated by atomics in State.
-unsafe impl<T: Send> Send for Receiver<T> {}
+struct Half<T>(NonNull<Shared<T>>);
 
-pub struct Sender<T> {
-	shared: *mut Shared<T>,
+impl<T> Half<T> {
+	const fn shared(&self) -> &Shared<T> {
+		// SAFETY: The allocation is freed only after both halves are dropped.
+		unsafe { self.0.as_ref() }
+	}
 }
+
+impl<T> Drop for Half<T> {
+	fn drop(&mut self) {
+		if self.shared().state.fetch_sub(HALF, Ordering::Release) < BOTH_HALVES {
+			fence(Ordering::Acquire);
+
+			// SAFETY: The other half has been dropped, so this half owns the allocation.
+			drop(unsafe { Box::from_raw(self.0.as_ptr()) });
+		}
+	}
+}
+
+// SAFETY: The halves move `T` between threads, and the atomic state orders every access to the slot.
+unsafe impl<T: Send> Send for Half<T> {}
+
+pub struct Sender<T>(Half<T>);
 
 impl<T> Sender<T> {
 	pub fn send(self, value: T) {
-		// SAFETY: The pointer is valid — the sender is alive.
-		let shared = unsafe { &*self.shared };
+		let shared = self.0.shared();
 
-		// SAFETY: The cell is uninitialized — this is the only write
-		// path and `send` consumes `self`.
-		unsafe { shared.send(value) };
+		// SAFETY: `send` consumes the only sender, so this is the only write to the slot.
+		unsafe { (*shared.value.get()).write(value) };
+
+		shared.state.fetch_or(VALUE, Ordering::Release);
 	}
 }
 
-impl<T> Drop for Sender<T> {
-	fn drop(&mut self) {
-		// SAFETY: The pointer is valid — the sender is alive.
-		if unsafe { Shared::depart_sender(self.shared) } {
-			// SAFETY: We are the last half — the receiver already departed.
-			let _drop = unsafe { Box::from_raw(self.shared) };
+pub struct Receiver<T>(Half<T>);
+
+impl<T> Receiver<T> {
+	pub fn poll(&self) -> Option<T> {
+		let shared = self.0.shared();
+
+		if shared.state.load(Ordering::Acquire) & VALUE == 0 {
+			return None;
 		}
+
+		shared.state.fetch_and(!VALUE, Ordering::Relaxed);
+
+		// SAFETY: The sender no longer accesses the slot after setting the VALUE bit.
+		let slot = unsafe { &*shared.value.get() };
+
+		// SAFETY: The Acquire load saw the sent value, and clearing the VALUE bit keeps it from
+		// being read or dropped again.
+		Some(unsafe { slot.assume_init_read() })
 	}
 }
 
-// SAFETY: Sender holds a pointer to a heap allocation containing T.
-// If T: Send, the Sender can be safely moved to another thread —
-// access is mediated by atomics in State.
-unsafe impl<T: Send> Send for Sender<T> {}
-
-#[must_use]
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
-	let shared = Box::into_raw(Box::new(Shared::new()));
+	let shared = NonNull::from(Box::leak(Box::new(Shared {
+		state: AtomicU8::new(BOTH_HALVES),
+		value: UnsafeCell::new(MaybeUninit::uninit()),
+	})));
 
-	(Sender { shared }, Receiver { shared })
+	(Sender(Half(shared)), Receiver(Half(shared)))
 }
